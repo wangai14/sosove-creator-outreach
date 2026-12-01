@@ -1,6 +1,8 @@
 const state = {
   payload: null,
   selectedId: "",
+  selectedIds: new Set(),
+  activeDetailTab: "profile",
   activeDraft: "dm",
   previewMode: "",
   pendingImportCsv: "",
@@ -134,6 +136,17 @@ const dom = {
   filterSort: document.getElementById("filter-sort"),
   clearFiltersBtn: document.getElementById("clear-filters-btn"),
   deleteAllCandidatesBtn: document.getElementById("delete-all-candidates-btn"),
+  batchToolbar: document.getElementById("batch-toolbar"),
+  batchSelectAll: document.getElementById("batch-select-all"),
+  batchCount: document.getElementById("batch-count"),
+  batchStatus: document.getElementById("batch-status"),
+  batchStatusBtn: document.getElementById("batch-status-btn"),
+  batchFollowup: document.getElementById("batch-followup"),
+  batchFollowupBtn: document.getElementById("batch-followup-btn"),
+  batchTags: document.getElementById("batch-tags"),
+  batchTagsBtn: document.getElementById("batch-tags-btn"),
+  batchClearBtn: document.getElementById("batch-clear-btn"),
+  batchDeleteBtn: document.getElementById("batch-delete-btn"),
   candidateList: document.getElementById("candidate-list"),
   detailTitle: document.getElementById("detail-title"),
   detailEmpty: document.getElementById("detail-empty"),
@@ -324,21 +337,67 @@ function showToast(message) {
   toastTimer = window.setTimeout(() => dom.toast.classList.remove("is-visible"), 2200);
 }
 
+const DISCOVERY_COLLAPSE_KEY = "sosove.instagram.discoverySections.v1";
+
+function setupDiscoveryCollapse() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(DISCOVERY_COLLAPSE_KEY) || "{}");
+  } catch {
+    saved = {};
+  }
+  document.querySelectorAll(".discovery-secondary").forEach((box, index) => {
+    if (box.dataset.collapseReady) {
+      return;
+    }
+    const head = box.querySelector(":scope > .section-head");
+    const title = head?.querySelector("h3")?.textContent?.trim() || `section-${index}`;
+    if (!head) {
+      return;
+    }
+    const key = `${index}:${title}`;
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "discovery-collapse-toggle";
+    head.appendChild(toggle);
+    box.dataset.collapseReady = "1";
+    box.dataset.collapseKey = key;
+    const initiallyCollapsed = Object.prototype.hasOwnProperty.call(saved, key)
+      ? Boolean(saved[key])
+      : box.dataset.collapseDefault === "true";
+    const setCollapsed = (collapsed) => {
+      box.classList.toggle("is-collapsed", collapsed);
+      toggle.setAttribute("aria-expanded", String(!collapsed));
+      toggle.setAttribute("aria-label", `${collapsed ? "展开" : "收起"}${title}`);
+      toggle.title = `${collapsed ? "展开" : "收起"}${title}`;
+      toggle.textContent = collapsed ? "+" : "-";
+      saved[key] = collapsed;
+      try {
+        localStorage.setItem(DISCOVERY_COLLAPSE_KEY, JSON.stringify(saved));
+      } catch {
+        // Keep the current state when storage is unavailable.
+      }
+    };
+    toggle.addEventListener("click", () => setCollapsed(!box.classList.contains("is-collapsed")));
+    setCollapsed(initiallyCollapsed);
+  });
+}
+
 function updateScrollTopButton() {
   const scrollTop = window.scrollY || document.documentElement.scrollTop || 0;
   dom.scrollTopBtn.classList.toggle("is-visible", scrollTop > 520);
 }
 
 async function apiJson(url, options = {}) {
-  const response = await fetch(url, {
-    cache: "no-store",
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+  const response = await PanelAccess.request(url, options);
+  if (response.status === 401) {
+    throw new Error("需要面板访问 Token");
   }
-  return response.json();
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload.error || `HTTP ${response.status}`);
+  }
+  return payload;
 }
 
 async function loadWorkspace({ silent = false } = {}) {
@@ -413,11 +472,13 @@ function renderImportPreview() {
     .map((row) => {
       const candidate = row.candidate || {};
       const issues = (row.issues || []).join(" / ");
+      const changes = OutreachTools.describeCsvChange(row);
       return `
         <article class="preview-row" data-action="${escapeHtml(row.action)}">
           <strong>#${row.row} @${escapeHtml(candidate.handle || candidate.name || "-")}</strong>
           <span>${escapeHtml(actionLabel(row.action))} · ${escapeHtml(candidate.niche || "-")} · ${candidate.score || 0}${escapeHtml(candidate.tier || "")}</span>
           <small>${escapeHtml(issues || "字段看起来正常")}</small>
+          ${changes ? `<small>${escapeHtml(changes)}</small>` : ""}
           ${candidate.matchedText ? `<small>${escapeHtml(candidate.matchedText)}</small>` : ""}
         </article>
       `;
@@ -444,6 +505,11 @@ function renderStatusOptions() {
   if (!dom.filterStatus.dataset.ready) {
     dom.filterStatus.innerHTML = options;
     dom.filterStatus.dataset.ready = "1";
+  }
+  if (dom.batchStatus) {
+    dom.batchStatus.innerHTML = `<option value="">批量状态</option>${Object.entries(labels)
+      .map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`)
+      .join("")}`;
   }
   const detailOptions = Object.entries(labels)
     .map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`)
@@ -918,9 +984,31 @@ function renderCandidates() {
   const rows = filteredCandidates();
   if (!rows.length) {
     dom.candidateList.innerHTML = `<div class="empty-state"><strong>没有符合条件的候选</strong><span>调整筛选或导入 CSV。</span></div>`;
+    renderBatchToolbar([]);
     return;
   }
   dom.candidateList.innerHTML = rows.map(renderCandidateCard).join("");
+  renderBatchToolbar(rows);
+}
+
+function renderBatchToolbar(rows = filteredCandidates()) {
+  if (!dom.batchToolbar) {
+    return;
+  }
+  const validIds = new Set((state.payload?.candidates || []).map((row) => row.id));
+  state.selectedIds = new Set([...state.selectedIds].filter((id) => validIds.has(id)));
+  const visibleSelected = rows.filter((row) => state.selectedIds.has(row.id)).length;
+  const count = state.selectedIds.size;
+  dom.batchToolbar.hidden = false;
+  dom.batchCount.textContent = `已选择 ${count}`;
+  dom.batchSelectAll.checked = Boolean(rows.length) && visibleSelected === rows.length;
+  dom.batchSelectAll.indeterminate = visibleSelected > 0 && visibleSelected < rows.length;
+  [dom.batchStatusBtn, dom.batchFollowupBtn, dom.batchTagsBtn, dom.batchDeleteBtn, dom.batchClearBtn]
+    .forEach((button) => {
+      if (button) {
+        button.disabled = count === 0;
+      }
+    });
 }
 
 function partnershipStageLabel(stage) {
@@ -996,6 +1084,7 @@ function partnershipCardChips(row) {
 
 function renderCandidateCard(row) {
   const active = row.id === state.selectedId ? "is-active" : "";
+  const selected = state.selectedIds.has(row.id);
   const label = state.payload.statusLabels[row.status] || row.status;
   const pinnedChip = row.pinned ? `<span class="mini-pill mini-pill--pinned">已置顶</span>` : "";
   const pinLabel = row.pinned ? "取消置顶" : "置顶";
@@ -1006,6 +1095,10 @@ function renderCandidateCard(row) {
   return `
     <article class="candidate-card ${active}" data-id="${escapeHtml(row.id)}" data-status="${escapeHtml(row.status)}" data-tier="${escapeHtml(row.tier)}" data-pinned="${row.pinned ? "true" : "false"}">
       <div class="candidate-top">
+        <label class="candidate-select" title="选择达人">
+          <input type="checkbox" data-batch-select="${escapeHtml(row.id)}" ${selected ? "checked" : ""}>
+          <span class="sr-only">选择 @${escapeHtml(row.handle || row.name)}</span>
+        </label>
         <div class="candidate-identity">
           ${renderCreatorAvatar(row)}
           <div class="candidate-main">
@@ -1075,6 +1168,7 @@ function renderDetail() {
   renderScoreBreakdown(row);
   renderContactHistory(row);
   renderPartnershipTracker(row);
+  renderDetailTabs();
   dom.manualChecklist.innerHTML = row.manualChecklist
     .map(
       (item) => `
@@ -1086,6 +1180,17 @@ function renderDetail() {
     )
     .join("");
   renderDraft(row);
+}
+
+function renderDetailTabs() {
+  document.querySelectorAll("[data-detail-tab]").forEach((button) => {
+    const active = button.dataset.detailTab === state.activeDetailTab;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  document.querySelectorAll("[data-detail-panel]").forEach((panel) => {
+    panel.hidden = panel.dataset.detailPanel !== state.activeDetailTab;
+  });
 }
 
 function instagramGraphSetup() {
@@ -1399,6 +1504,7 @@ function renderDraft(row) {
   dom.emailSubjectRow.hidden = !(modelSubject || templateSubject || (state.copyMode === "default" && !state.templateKey && state.activeDraft === "email"));
   dom.emailSubject.textContent = modelSubject || templateSubject || drafts.emailSubject || "";
   dom.draftText.textContent = draftTextForMode(row);
+  approvedDmControls.render(row);
   renderProductPoints(row);
   renderCopyInsights(row);
 }
@@ -1932,6 +2038,7 @@ async function generateModelDraft() {
   }
   saveCopyModelSettings();
   const provider = activeModelProvider();
+  const options = selectedCopyOptions(row);
   dom.copyModelBtn.disabled = true;
   updateCopyModelStatus(provider !== "local" ? "模型生成中..." : "本地生成中...");
   try {
@@ -1944,18 +2051,19 @@ async function generateModelDraft() {
         authMode: state.copyModelAuthMode,
         apiKey: dom.copyModelApiKey.value.trim(),
         candidate: row,
-        options: selectedCopyOptions(row),
+        options,
       }),
     });
     if (!result.ok) {
       throw new Error(result.error || "生成失败");
     }
-    state.modelDraft = { ...result, candidateId: row.id };
+    if (state.selectedId !== row.id || state.activeDraft !== options.draftType) {
+      showToast("已切换达人或文案类型，本次结果未应用");
+      return;
+    }
+    state.modelDraft = { ...result, candidateId: row.id, draftType: options.draftType, scenario: options.scenario };
     state.copyMode = "model";
-    dom.emailSubjectRow.hidden = !result.subject;
-    dom.emailSubject.textContent = result.subject || "";
-    dom.draftText.textContent = result.text || "";
-    renderCopyInsights(row);
+    renderDraft(selectedCandidate());
     const warning = Array.isArray(result.warnings) && result.warnings.length ? `；${result.warnings[0]}` : "";
     updateCopyModelStatus(result.configured ? `模型已生成：${result.model || "API"}` : "已用本地规则生成");
     showToast(`${result.configured ? "模型文案" : "本地文案"}已生成${warning}`);
@@ -2553,6 +2661,7 @@ async function deleteCandidateRow(row) {
       throw new Error(result.error || "删除失败");
     }
     state.queue.ids = state.queue.ids.filter((id) => id !== row.id);
+    state.selectedIds.delete(row.id);
     if (state.selectedId === row.id) {
       const remaining = (state.payload?.candidates || []).filter((item) => item.id !== row.id);
       state.selectedId = remaining[0]?.id || "";
@@ -2589,6 +2698,7 @@ async function deleteAllCandidates() {
       throw new Error(result.error || "删除失败");
     }
     state.selectedId = "";
+    state.selectedIds.clear();
     state.queue = { active: false, ids: [], index: 0, sent: 0, total: 0 };
     state.profileCandidateId = "";
     state.modelDraft = null;
@@ -2598,6 +2708,36 @@ async function deleteAllCandidates() {
     showToast(`已删除 ${formatNumber(result.deleted ?? total)} 个候选达人`);
   } catch (error) {
     showToast(`删除全部失败：${error.message}`);
+  }
+}
+
+async function runBatchAction(action, value = "", confirmToken = "") {
+  if (!state.selectedIds.size) {
+    showToast("请先选择达人");
+    return;
+  }
+  try {
+    const result = await apiJson("/api/candidates/batch", {
+      method: "POST",
+      body: JSON.stringify({
+        ids: [...state.selectedIds],
+        action,
+        value,
+        confirm: confirmToken,
+      }),
+    });
+    if (!result.ok) {
+      throw new Error(result.error || "批量操作失败");
+    }
+    const count = result.updated || result.deleted || 0;
+    if (action === "delete") {
+      state.selectedIds.clear();
+      state.selectedId = "";
+    }
+    await loadWorkspace({ silent: true });
+    showToast(action === "delete" ? `已删除 ${count} 个达人` : `已更新 ${count} 个达人`);
+  } catch (error) {
+    showToast(error.message);
   }
 }
 
@@ -2720,8 +2860,8 @@ function copyCurrentQueueDm() {
   if (!row) {
     return;
   }
-  const text = row.id === state.selectedId ? dom.draftText.textContent : row.drafts?.dm || "";
-  void copyText(text, `@${row.handle} 的文案已复制`);
+  const text = OutreachTools.queueDm(row);
+  void copyText(text, `@${row.handle} 的${row.approvedDm ? "已审核" : "默认"} DM 已复制`);
 }
 
 function selectQueueIndex(index) {
@@ -2879,6 +3019,9 @@ dom.instagramEnrichBtn.addEventListener("click", () => {
 });
 
 dom.candidateList.addEventListener("click", (event) => {
+  if (event.target.closest(".candidate-select")) {
+    return;
+  }
   const button = event.target.closest("[data-action]");
   const card = event.target.closest(".candidate-card");
   if (!button && card) {
@@ -2908,6 +3051,77 @@ dom.candidateList.addEventListener("click", (event) => {
   if (button.dataset.action === "delete") {
     void deleteCandidateRow(row);
   }
+});
+
+dom.candidateList.addEventListener("change", (event) => {
+  const checkbox = event.target.closest("[data-batch-select]");
+  if (!checkbox) {
+    return;
+  }
+  if (checkbox.checked) {
+    state.selectedIds.add(checkbox.dataset.batchSelect);
+  } else {
+    state.selectedIds.delete(checkbox.dataset.batchSelect);
+  }
+  renderBatchToolbar(filteredCandidates());
+});
+
+dom.batchSelectAll.addEventListener("change", () => {
+  filteredCandidates().forEach((row) => {
+    if (dom.batchSelectAll.checked) {
+      state.selectedIds.add(row.id);
+    } else {
+      state.selectedIds.delete(row.id);
+    }
+  });
+  renderCandidates();
+});
+
+dom.batchClearBtn.addEventListener("click", () => {
+  state.selectedIds.clear();
+  renderCandidates();
+});
+
+dom.batchStatusBtn.addEventListener("click", async () => {
+  if (!dom.batchStatus.value) {
+    showToast("请选择批量状态");
+    return;
+  }
+  await runBatchAction("status", dom.batchStatus.value);
+});
+
+dom.batchFollowupBtn.addEventListener("click", async () => {
+  if (!dom.batchFollowup.value) {
+    showToast("请选择跟进日期");
+    return;
+  }
+  await runBatchAction("followup", dom.batchFollowup.value);
+  dom.batchFollowup.value = "";
+});
+
+dom.batchTagsBtn.addEventListener("click", async () => {
+  const tags = dom.batchTags.value.trim();
+  if (!tags) {
+    showToast("请输入要追加的标签");
+    return;
+  }
+  await runBatchAction("tags", tags);
+  dom.batchTags.value = "";
+});
+
+dom.batchDeleteBtn.addEventListener("click", async () => {
+  const count = state.selectedIds.size;
+  if (!count || !window.confirm(`确认删除选中的 ${count} 个达人吗？系统会先自动备份。`)) {
+    return;
+  }
+  await runBatchAction("delete", "", "DELETE_SELECTED");
+});
+
+document.querySelectorAll("[data-detail-tab]").forEach((button) => {
+  button.addEventListener("click", () => {
+    state.activeDetailTab = button.dataset.detailTab;
+    renderDetailTabs();
+  });
 });
 
 document.querySelectorAll("[data-draft]").forEach((button) => {
@@ -3087,6 +3301,8 @@ dom.copyModelClearBtn.addEventListener("click", () => {
   clearCopyModelSettings();
   showToast("AI 配置已清空");
 });
+
+window.addEventListener("panel:authenticated", () => loadWorkspace({ silent: true }));
 
 dom.copyModelProvider.addEventListener("change", saveCopyModelSettings);
 dom.copyModelBaseUrl.addEventListener("change", saveCopyModelSettings);
@@ -3390,6 +3606,19 @@ dom.candidateForm.addEventListener("submit", async (event) => {
   }
 });
 
+const approvedDmControls = OutreachTools.bindApprovedDm({
+  api: (path, options) => apiJson(`/api${path}`, options),
+  reload: loadWorkspace,
+  toast: showToast,
+  getCandidate: selectedCandidate,
+  getDraft: () => dom.draftText.textContent,
+  canApprove: () => state.activeDraft === "dm" &&
+    !["followup_second", "negotiate"].includes(
+      state.copyMode === "model" ? state.modelDraft?.scenario : state.templateKey
+    ),
+  isSample: () => Boolean(state.payload?.source?.sampleMode),
+});
+setupDiscoveryCollapse();
 loadCopyModelSettings();
 updateScrollTopButton();
 void loadWorkspace({ silent: true });

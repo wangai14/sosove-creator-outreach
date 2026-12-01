@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote, quote_plus, urlencode, urljoin, urlparse
 
 
@@ -451,11 +451,19 @@ def enrich_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(enriched, key=lambda row: (bool(row.get("pinned")), row["score"], row.get("updatedAt", "")), reverse=True)
 
 
-def normalize_candidate(raw: dict[str, Any] | None) -> dict[str, Any]:
+def normalize_candidate(
+    raw: dict[str, Any] | None, *, existing: dict[str, Any] | None = None
+) -> dict[str, Any]:
     raw = raw or {}
+    existing = existing or {}
+
+    def read(keys: list[str]) -> Any:
+        value = first_value(raw, keys)
+        # Alias lists start with the canonical stored key.
+        return existing.get(keys[0], "") if value in (None, "") else value
+
     handle = normalize_handle(
-        first_value(
-            raw,
+        read(
             [
                 "handle",
                 "username",
@@ -471,16 +479,17 @@ def normalize_candidate(raw: dict[str, Any] | None) -> dict[str, Any]:
             ],
         )
     )
-    name = text(first_value(raw, ["name", "displayName", "creator", "达人", "名称"])) or handle
-    tags = normalize_tags(first_value(raw, ["tags", "tag", "labels", "标签"]))
-    created_at = text(raw.get("createdAt")) or now_iso()
+    if existing:
+        handle = existing["handle"]
+    name = text(read(["name", "displayName", "creator", "达人", "名称"])) or handle
+    tags = normalize_tags(read(["tags", "tag", "labels", "标签"]))
+    created_at = text(existing.get("createdAt") or raw.get("createdAt")) or now_iso()
     updated_at = text(raw.get("updatedAt")) or created_at
-    instagram_url = text(first_value(raw, ["instagramUrl", "profileUrl", "url", "homepage", "主页链接", "链接"]))
+    instagram_url = text(read(["instagramUrl", "profileUrl", "url", "homepage", "主页链接", "链接"]))
     if not instagram_url and handle:
         instagram_url = instagram_profile_url(handle)
     avatar_url = normalize_avatar_url(
-        first_value(
-            raw,
+        read(
             [
                 "avatarUrl",
                 "avatarURL",
@@ -500,65 +509,66 @@ def normalize_candidate(raw: dict[str, Any] | None) -> dict[str, Any]:
     )
 
     return {
-        "id": text(raw.get("id")) or stable_candidate_id(handle, name),
+        "id": text(existing.get("id") or raw.get("id")) or stable_candidate_id(handle, name),
         "handle": handle,
-        "pinned": boolish(first_value(raw, ["pinned", "pin", "starred", "置顶", "是否置顶"])),
+        "pinned": boolish(read(["pinned", "pin", "starred", "置顶", "是否置顶"])),
         "name": name,
-        "bloggerId": text(first_value(raw, ["bloggerId", "bloggerID", "creatorId", "creatorID", "博主id", "博主ID", "达人ID"])),
-        "creatorType": text(first_value(raw, ["creatorType", "bloggerType", "influencerType", "博主类型", "达人类型"])),
-        "niche": text(first_value(raw, ["niche", "category", "segment", "赛道"])) or "大人カジュアル",
-        "location": text(first_value(raw, ["location", "city", "area", "地区"])) or "Japan",
-        "followers": parse_count(first_value(raw, ["followers", "followerCount", "粉丝", "粉丝数"])),
+        "bloggerId": text(read(["bloggerId", "bloggerID", "creatorId", "creatorID", "博主id", "博主ID", "达人ID"])),
+        "creatorType": text(read(["creatorType", "bloggerType", "influencerType", "博主类型", "达人类型"])),
+        "niche": text(read(["niche", "category", "segment", "赛道"])) or "大人カジュアル",
+        "location": text(read(["location", "city", "area", "地区"])) or "Japan",
+        "followers": parse_count(read(["followers", "followerCount", "粉丝", "粉丝数"])),
         "engagementRate": parse_percent(
-            first_value(raw, ["engagementRate", "engagement", "er", "互动率"])
+            read(["engagementRate", "engagement", "er", "互动率"])
         ),
-        "avgLikes": parse_count(first_value(raw, ["avgLikes", "likes", "averageLikes", "平均点赞"])),
-        "contentFit": parse_score(first_value(raw, ["contentFit", "内容匹配", "内容匹配度"]), 72),
-        "audienceFit": parse_score(first_value(raw, ["audienceFit", "人群匹配", "人群匹配度"]), 72),
-        "brandSafety": parse_score(first_value(raw, ["brandSafety", "安全", "品牌安全"]), 80),
-        "collabSignal": parse_score(first_value(raw, ["collabSignal", "prSignal", "合作信号"]), 50),
+        "avgLikes": parse_count(read(["avgLikes", "likes", "averageLikes", "平均点赞"])),
+        "contentFit": parse_score(read(["contentFit", "内容匹配", "内容匹配度"]), 72),
+        "audienceFit": parse_score(read(["audienceFit", "人群匹配", "人群匹配度"]), 72),
+        "brandSafety": parse_score(read(["brandSafety", "安全", "品牌安全"]), 80),
+        "collabSignal": parse_score(read(["collabSignal", "prSignal", "合作信号"]), 50),
         "contactMethod": normalize_contact_method(
-            first_value(raw, ["contactMethod", "contact", "联系方式", "联系渠道"])
+            read(["contactMethod", "contact", "联系方式", "联系渠道"])
         ),
-        "email": text(first_value(raw, ["email", "mail", "邮箱"])),
+        "email": text(read(["email", "mail", "邮箱"])),
         "instagramUrl": instagram_url,
         "avatarUrl": avatar_url,
-        "creatorMarketplace": boolish(first_value(raw, ["creatorMarketplace", "marketplace"])),
-        "status": normalize_status(first_value(raw, ["status", "状态"])),
-        "lastContacted": text(first_value(raw, ["lastContacted", "lastContactedAt", "最后联系"])),
+        "creatorMarketplace": boolish(read(["creatorMarketplace", "marketplace"])),
+        "status": normalize_status(read(["status", "状态"])),
+        "lastContacted": text(read(["lastContacted", "lastContactedAt", "最后联系"])),
         "invitationSentAt": normalize_date_text(
-            first_value(raw, ["invitationSentAt", "inviteSentAt", "outreachSentAt", "发送邀约时间", "邀约时间"])
+            read(["invitationSentAt", "inviteSentAt", "outreachSentAt", "发送邀约时间", "邀约时间"])
         ),
         "connectionAt": normalize_date_text(
-            first_value(raw, ["connectionAt", "connectedAt", "contactedAt", "建联时间", "建联日期"])
+            read(["connectionAt", "connectedAt", "contactedAt", "建联时间", "建联日期"])
         ),
-        "followUpDate": normalize_date_text(first_value(raw, ["followUpDate", "nextFollowUp", "跟进日期"])),
-        "priceHintJpy": parse_count(first_value(raw, ["priceHintJpy", "price", "报价", "预估报价"])),
-        "partnershipStage": normalize_partnership_stage(first_value(raw, ["partnershipStage", "dealStage", "合作阶段"])),
-        "quoteJpy": parse_count(first_value(raw, ["quoteJpy", "quotedFeeJpy", "creatorFeeJpy", "达人报价", "合作报价", "报价"])),
-        "collabProduct": text(first_value(raw, ["collabProduct", "productName", "product", "合作产品", "产品"])),
-        "sampleStatus": normalize_sample_status(first_value(raw, ["sampleStatus", "sample", "样品状态"])),
-        "sampleCostJpy": parse_count(first_value(raw, ["sampleCostJpy", "sampleCost", "shippingCostJpy", "样品成本", "物流成本"])),
-        "recipientName": text(first_value(raw, ["recipientName", "receiverName", "shippingName", "consignee", "收货姓名", "收件人", "姓名"])),
-        "postalCode": text(first_value(raw, ["postalCode", "zipCode", "zip", "postcode", "邮编", "邮政编码"])),
-        "shippingAddress": text(first_value(raw, ["shippingAddress", "address", "recipientAddress", "detailAddress", "收货地址", "详细地址", "地址"])),
-        "phoneNumber": text(first_value(raw, ["phoneNumber", "phone", "mobile", "tel", "手机号", "手机", "电话"])),
-        "orderNumber": text(first_value(raw, ["orderNumber", "orderNo", "orderId", "订单编号", "订单号"])),
-        "shippingTracking": text(first_value(raw, ["shippingTracking", "trackingNumber", "tracking", "物流单号"])),
-        "shippedAt": normalize_date_text(first_value(raw, ["shippedAt", "shippingDate", "shipDate", "发货时间", "发货日期"])),
-        "receivedAt": normalize_date_text(first_value(raw, ["receivedAt", "deliveryDate", "deliveredAt", "收货时间", "收货日期"])),
-        "postDate": normalize_date_text(first_value(raw, ["postDate", "publishDate", "投稿日期", "发帖日期"])),
-        "videoProgress": normalize_video_progress(first_value(raw, ["videoProgress", "contentProgress", "videoStatus", "视频进度", "内容进度"])),
-        "postUrl": text(first_value(raw, ["postUrl", "postLink", "contentUrl", "帖子链接"])),
-        "couponCode": text(first_value(raw, ["couponCode", "discountCode", "fanDiscountCode", "优惠码", "粉丝折扣码"])),
-        "orders": parse_count(first_value(raw, ["orders", "orderCount", "订单数"])),
-        "revenueJpy": parse_count(first_value(raw, ["revenueJpy", "revenue", "salesJpy", "收入", "销售额"])),
+        "followUpDate": normalize_date_text(read(["followUpDate", "nextFollowUp", "跟进日期"])),
+        "priceHintJpy": parse_count(read(["priceHintJpy", "price", "报价", "预估报价"])),
+        "partnershipStage": normalize_partnership_stage(read(["partnershipStage", "dealStage", "合作阶段"])),
+        "quoteJpy": parse_count(read(["quoteJpy", "quotedFeeJpy", "creatorFeeJpy", "达人报价", "合作报价", "报价"])),
+        "collabProduct": text(read(["collabProduct", "productName", "product", "合作产品", "产品"])),
+        "sampleStatus": normalize_sample_status(read(["sampleStatus", "sample", "样品状态"])),
+        "sampleCostJpy": parse_count(read(["sampleCostJpy", "sampleCost", "shippingCostJpy", "样品成本", "物流成本"])),
+        "recipientName": text(read(["recipientName", "receiverName", "shippingName", "consignee", "收货姓名", "收件人", "姓名"])),
+        "postalCode": text(read(["postalCode", "zipCode", "zip", "postcode", "邮编", "邮政编码"])),
+        "shippingAddress": text(read(["shippingAddress", "address", "recipientAddress", "detailAddress", "收货地址", "详细地址", "地址"])),
+        "phoneNumber": text(read(["phoneNumber", "phone", "mobile", "tel", "手机号", "手机", "电话"])),
+        "orderNumber": text(read(["orderNumber", "orderNo", "orderId", "订单编号", "订单号"])),
+        "shippingTracking": text(read(["shippingTracking", "trackingNumber", "tracking", "物流单号"])),
+        "shippedAt": normalize_date_text(read(["shippedAt", "shippingDate", "shipDate", "发货时间", "发货日期"])),
+        "receivedAt": normalize_date_text(read(["receivedAt", "deliveryDate", "deliveredAt", "收货时间", "收货日期"])),
+        "postDate": normalize_date_text(read(["postDate", "publishDate", "投稿日期", "发帖日期"])),
+        "videoProgress": normalize_video_progress(read(["videoProgress", "contentProgress", "videoStatus", "视频进度", "内容进度"])),
+        "postUrl": text(read(["postUrl", "postLink", "contentUrl", "帖子链接"])),
+        "couponCode": text(read(["couponCode", "discountCode", "fanDiscountCode", "优惠码", "粉丝折扣码"])),
+        "orders": parse_count(read(["orders", "orderCount", "订单数"])),
+        "revenueJpy": parse_count(read(["revenueJpy", "revenue", "salesJpy", "收入", "销售额"])),
         "tags": tags,
-        "notes": text(first_value(raw, ["notes", "note", "备注"])),
-        "source": text(first_value(raw, ["source", "来源"])) or "manual",
-        "topPosts": normalize_list(first_value(raw, ["topPosts", "posts", "recentPosts", "近期内容"])),
+        "notes": text(read(["notes", "note", "备注"])),
+        "approvedDm": text(read(["approvedDm"]))[:4000],
+        "source": text(read(["source", "来源"])) or "manual",
+        "topPosts": normalize_list(read(["topPosts", "posts", "recentPosts", "近期内容"])),
         "contactHistory": normalize_contact_history(
-            first_value(raw, ["contactHistory", "history", "联系历史"])
+            read(["contactHistory", "history", "联系历史"])
         ),
         "createdAt": created_at,
         "updatedAt": updated_at,
@@ -3267,13 +3277,12 @@ def import_candidates_from_csv(csv_text: str) -> dict[str, Any]:
     added = 0
     updated = 0
     for row in rows:
-        candidate = normalize_candidate(row)
+        candidate = normalize_candidate(candidate_csv_values(row))
         if not candidate["handle"] and not candidate["name"]:
             continue
         existing_id = by_handle.get(candidate["handle"].lower()) or candidate["id"]
         if existing_id in by_id:
-            merged = {**by_id[existing_id], **strip_empty(candidate), "updatedAt": now_iso()}
-            by_id[existing_id] = normalize_candidate(merged)
+            by_id[existing_id] = update_candidate_from_csv(row, by_id[existing_id])
             updated += 1
         else:
             candidate["createdAt"] = now_iso()
@@ -3288,6 +3297,7 @@ def import_candidates_from_csv(csv_text: str) -> dict[str, Any]:
 
 def preview_import_candidates(csv_text: str) -> dict[str, Any]:
     existing = load_candidates(use_samples=False)
+    existing_by_id = {row["id"]: row for row in existing}
     existing_by_handle = {
         row["handle"].lower(): row
         for row in existing
@@ -3299,21 +3309,30 @@ def preview_import_candidates(csv_text: str) -> dict[str, Any]:
     counts = {"add": 0, "update": 0, "duplicate_csv": 0, "skip": 0}
 
     for index, row in enumerate(rows, start=1):
-        candidate = normalize_candidate(row)
+        candidate = normalize_candidate(candidate_csv_values(row))
         issues = candidate_quality_issues(candidate)
         handle_key = candidate.get("handle", "").lower()
+        current = existing_by_handle.get(handle_key) or existing_by_id.get(candidate["id"])
+        changes = []
+        if current:
+            candidate = update_candidate_from_csv(row, current)
+            changes = csv_changed_fields(current, candidate)
+            issues = candidate_quality_issues(candidate)
         if not candidate.get("handle") and not candidate.get("name"):
             action = "skip"
             issues.append("缺少 handle/name")
         elif handle_key and handle_key in seen_handles:
             action = "duplicate_csv"
-            issues.append("CSV 内重复账号，将只保留后出现的更新")
-        elif handle_key and handle_key in existing_by_handle:
+            issues.append("CSV 内重复账号，按行合并，后面的非空值优先")
+        elif current:
             action = "update"
         else:
             action = "add"
         if handle_key:
             seen_handles.add(handle_key)
+            existing_by_handle[handle_key] = candidate
+        if action != "skip":
+            existing_by_id[candidate["id"]] = candidate
         counts[action] += 1
         score, breakdown = score_candidate(candidate)
         preview_rows.append(
@@ -3321,6 +3340,7 @@ def preview_import_candidates(csv_text: str) -> dict[str, Any]:
                 "row": index,
                 "action": action,
                 "issues": issues,
+                "changes": changes,
                 "candidate": {
                     **candidate,
                     "score": score,
@@ -3341,7 +3361,24 @@ def preview_import_candidates(csv_text: str) -> dict[str, Any]:
     }
 
 
+def update_candidate_from_csv(raw: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+    values = candidate_csv_values(raw)
+    return normalize_candidate({**values, "updatedAt": now_iso()}, existing=existing)
+
+
+def candidate_csv_values(raw: dict[str, Any]) -> dict[str, str]:
+    return {key: value.strip() for key, value in raw.items()
+            if isinstance(key, str) and key.lower() != "approveddm"
+            and isinstance(value, str) and value.strip()}
+
+
+def csv_changed_fields(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    return [field for field, value in after.items()
+            if field not in {"id", "createdAt", "updatedAt"} and before.get(field) != value]
+
+
 def parse_csv_rows(csv_text: str) -> list[dict[str, Any]]:
+    csv_text = csv_text.lstrip("\ufeff")
     sample = csv_text[:2048]
     try:
         dialect = csv.Sniffer().sniff(sample)
@@ -3477,6 +3514,65 @@ def update_candidate_followup(candidate_id: str, follow_up_date: str) -> dict[st
     if changed:
         save_candidates(candidates)
     return {"ok": changed, "followUpDate": follow_up}
+
+
+def batch_update_candidates(
+    candidate_ids: Any,
+    action: str,
+    value: Any = "",
+    confirm: str = "",
+) -> dict[str, Any]:
+    ids = {text(item) for item in candidate_ids if text(item)} if isinstance(candidate_ids, list) else set()
+    if not ids:
+        return {"ok": False, "error": "no candidates selected", "updated": 0, "deleted": 0}
+    if action not in {"status", "tags", "followup", "delete"}:
+        return {"ok": False, "error": "unsupported batch action", "updated": 0, "deleted": 0}
+    if action == "delete" and confirm != "DELETE_SELECTED":
+        return {"ok": False, "error": "confirmation required", "updated": 0, "deleted": 0}
+
+    candidates = load_candidates(use_samples=False)
+    if action == "delete":
+        selected = [row for row in candidates if row.get("id") in ids]
+        if selected:
+            backup_candidates(selected, "batch_delete")
+        remaining = [row for row in candidates if row.get("id") not in ids]
+        deleted = len(candidates) - len(remaining)
+        save_candidates(remaining)
+        return {"ok": True, "updated": 0, "deleted": deleted, "total": len(remaining)}
+
+    updated = 0
+    follow_up = normalize_date_text(value) if action == "followup" else ""
+    normalized_status = normalize_status(value) if action == "status" else ""
+    tags = normalize_tags(value) if action == "tags" else []
+    for row in candidates:
+        if row.get("id") not in ids:
+            continue
+        if action == "status":
+            row["status"] = normalized_status
+        elif action == "followup":
+            row["followUpDate"] = follow_up
+        elif action == "tags":
+            row["tags"] = merge_unique_lists(row.get("tags"), tags)[:12]
+        row["updatedAt"] = now_iso()
+        updated += 1
+    if updated:
+        save_candidates(candidates)
+    return {"ok": True, "updated": updated, "deleted": 0, "total": len(candidates)}
+
+
+def store_approved_dm(
+    rows: list[dict[str, Any]], candidate_id: str, draft: Any,
+    save: Callable[[list[dict[str, Any]]], None],
+) -> dict[str, Any]:
+    if not isinstance(draft, str) or len(draft.strip()) > 4000:
+        return {"ok": False, "error": "请输入 4000 字以内的 DM"}
+    for row in rows:
+        if row["id"] == candidate_id:
+            row["approvedDm"] = draft.strip()
+            row["updatedAt"] = now_iso()
+            save(rows)
+            return {"ok": True, "approvedDm": row["approvedDm"]}
+    return {"ok": False, "error": "请先将候选保存到达人池"}
 
 
 def delete_candidate(candidate_id: str) -> dict[str, Any]:

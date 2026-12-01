@@ -15,6 +15,8 @@ from urllib.parse import quote_plus, urlencode, urlparse
 
 from instagram_creator_outreach.backend import (
     call_openai_compatible_copy_model,
+    candidate_csv_values,
+    csv_changed_fields,
     resolve_copy_model_config,
     test_copy_model_config as shared_test_copy_model_config,
 )
@@ -259,82 +261,94 @@ def normalize_saved_works(value: Any) -> list[dict[str, str]]:
     return sorted(rows, key=lambda row: row["createdAt"], reverse=True)[:100]
 
 
-def normalize_candidate(raw: dict[str, Any] | None) -> dict[str, Any]:
+def normalize_candidate(
+    raw: dict[str, Any] | None, *, existing: dict[str, Any] | None = None
+) -> dict[str, Any]:
     raw = raw or {}
-    handle = normalize_handle(first_value(raw, ["handle", "username", "account", "tiktok", "tiktokUrl", "profileUrl", "账号"]))
-    name = text(first_value(raw, ["name", "displayName", "creator", "达人", "名称"])) or handle
-    followers = parse_count(first_value(raw, ["followers", "followerCount", "粉丝数", "粉丝"]))
-    avg_views = parse_count(first_value(raw, ["avgViews", "averageViews", "views", "平均播放", "平均播放量"]))
-    ratio_value = parse_float(first_value(raw, ["viewFollowerRatio", "viewToFollowerRatio", "播放粉丝比"]))
+    existing = existing or {}
+
+    def read(keys: list[str]) -> Any:
+        value = first_value(raw, keys)
+        # Alias lists start with the canonical stored key.
+        return existing.get(keys[0], "") if value in (None, "") else value
+
+    handle = normalize_handle(read(["handle", "username", "account", "tiktok", "tiktokUrl", "profileUrl", "账号"]))
+    if existing:
+        handle = existing["handle"]
+    name = text(read(["name", "displayName", "creator", "达人", "名称"])) or handle
+    followers = parse_count(read(["followers", "followerCount", "粉丝数", "粉丝"]))
+    avg_views = parse_count(read(["avgViews", "averageViews", "views", "平均播放", "平均播放量"]))
+    ratio_value = parse_float(read(["viewFollowerRatio", "viewToFollowerRatio", "播放粉丝比"]))
     if not ratio_value and followers:
         ratio_value = round(avg_views / followers, 3)
-    profile_url = normalize_url(first_value(raw, ["tiktokUrl", "profileUrl", "url", "主页链接"])) or tiktok_profile_url(handle)
-    saved_works = normalize_saved_works(first_value(raw, ["savedWorks", "favoriteWorks", "作品收藏", "收藏作品", "作品链接"]))
-    featured_work_id = text(first_value(raw, ["featuredWorkId", "referenceWorkId", "重点作品", "文案参考作品"]))
+    profile_url = normalize_url(read(["tiktokUrl", "profileUrl", "url", "主页链接"])) or tiktok_profile_url(handle)
+    saved_works = normalize_saved_works(read(["savedWorks", "favoriteWorks", "作品收藏", "收藏作品", "作品链接"]))
+    featured_work_id = text(read(["featuredWorkId", "referenceWorkId", "重点作品", "文案参考作品"]))
     if featured_work_id and not any(item["id"] == featured_work_id for item in saved_works):
         featured_work_id = ""
-    created_at = text(raw.get("createdAt")) or now_iso()
+    created_at = text(existing.get("createdAt") or raw.get("createdAt")) or now_iso()
     updated_at = text(raw.get("updatedAt")) or created_at
     return {
-        "id": text(raw.get("id")) or stable_id(handle, name),
+        "id": text(existing.get("id") or raw.get("id")) or stable_id(handle, name),
         "handle": handle,
-        "pinned": boolish(first_value(raw, ["pinned", "pin", "starred", "置顶"])),
+        "pinned": boolish(read(["pinned", "pin", "starred", "置顶"])),
         "name": name,
-        "creatorType": text(first_value(raw, ["creatorType", "bloggerType", "达人类型"])) or "TikTok Creator",
-        "niche": text(first_value(raw, ["niche", "category", "segment", "赛道"])) or "待判断",
-        "location": text(first_value(raw, ["location", "country", "city", "地区"])) or "Japan",
+        "creatorType": text(read(["creatorType", "bloggerType", "达人类型"])) or "TikTok Creator",
+        "niche": text(read(["niche", "category", "segment", "赛道"])) or "待判断",
+        "location": text(read(["location", "country", "city", "地区"])) or "Japan",
         "followers": followers,
         "avgViews": avg_views,
-        "medianViews": parse_count(first_value(raw, ["medianViews", "中位播放", "中位播放量"])),
-        "engagementRate": parse_percent(first_value(raw, ["engagementRate", "engagement", "er", "互动率"])),
-        "avgLikes": parse_count(first_value(raw, ["avgLikes", "likes", "平均点赞"])),
-        "avgComments": parse_count(first_value(raw, ["avgComments", "comments", "平均评论"])),
-        "avgShares": parse_count(first_value(raw, ["avgShares", "shares", "平均分享"])),
+        "medianViews": parse_count(read(["medianViews", "中位播放", "中位播放量"])),
+        "engagementRate": parse_percent(read(["engagementRate", "engagement", "er", "互动率"])),
+        "avgLikes": parse_count(read(["avgLikes", "likes", "平均点赞"])),
+        "avgComments": parse_count(read(["avgComments", "comments", "平均评论"])),
+        "avgShares": parse_count(read(["avgShares", "shares", "平均分享"])),
         "viewFollowerRatio": round(ratio_value, 3),
-        "videoFrequency": round(parse_float(first_value(raw, ["videoFrequency", "videosPerWeek", "周更频率"])), 1),
-        "contentFit": parse_score(first_value(raw, ["contentFit", "内容匹配"]), 72),
-        "audienceFit": parse_score(first_value(raw, ["audienceFit", "受众匹配"]), 72),
-        "brandSafety": parse_score(first_value(raw, ["brandSafety", "品牌安全"]), 82),
-        "collabSignal": parse_score(first_value(raw, ["collabSignal", "合作信号"]), 55),
-        "contactMethod": text(first_value(raw, ["contactMethod", "contact", "联系方式"])) or "dm",
-        "email": text(first_value(raw, ["email", "mail", "邮箱"])),
+        "videoFrequency": round(parse_float(read(["videoFrequency", "videosPerWeek", "周更频率"])), 1),
+        "contentFit": parse_score(read(["contentFit", "内容匹配"]), 72),
+        "audienceFit": parse_score(read(["audienceFit", "受众匹配"]), 72),
+        "brandSafety": parse_score(read(["brandSafety", "品牌安全"]), 82),
+        "collabSignal": parse_score(read(["collabSignal", "合作信号"]), 55),
+        "contactMethod": text(read(["contactMethod", "contact", "联系方式"])) or "dm",
+        "email": text(read(["email", "mail", "邮箱"])),
         "tiktokUrl": profile_url,
-        "avatarUrl": normalize_url(first_value(raw, ["avatarUrl", "avatar", "profileImage", "image", "头像链接"])),
-        "status": normalize_status(first_value(raw, ["status", "状态"])),
-        "followUpDate": text(first_value(raw, ["followUpDate", "nextFollowUp", "跟进日期"]))[:10],
-        "lastContacted": text(first_value(raw, ["lastContacted", "lastContactedAt", "最后联系"]))[:10],
-        "invitationSentAt": text(first_value(raw, ["invitationSentAt", "inviteSentAt", "发送邀约时间"]))[:10],
-        "connectionAt": text(first_value(raw, ["connectionAt", "connectedAt", "建联时间"]))[:10],
-        "partnershipStage": normalize_choice(first_value(raw, ["partnershipStage", "合作阶段"]), PARTNERSHIP_STAGES, "none"),
-        "quoteJpy": parse_count(first_value(raw, ["quoteJpy", "quote", "报价"])),
-        "collabProduct": text(first_value(raw, ["collabProduct", "product", "合作产品"])),
-        "sampleStatus": text(first_value(raw, ["sampleStatus", "样品状态"])) or "none",
-        "sampleCostJpy": parse_count(first_value(raw, ["sampleCostJpy", "sampleCost", "样品成本"])),
-        "recipientName": text(first_value(raw, ["recipientName", "收货姓名"])),
-        "postalCode": text(first_value(raw, ["postalCode", "zip", "邮编"])),
-        "shippingAddress": text(first_value(raw, ["shippingAddress", "address", "详细地址"])),
-        "phoneNumber": text(first_value(raw, ["phoneNumber", "phone", "手机号"])),
-        "orderNumber": text(first_value(raw, ["orderNumber", "orderNo", "订单编号"])),
-        "shippingTracking": text(first_value(raw, ["shippingTracking", "trackingNumber", "物流单号"])),
-        "shippedAt": text(first_value(raw, ["shippedAt", "发货时间"]))[:10],
-        "receivedAt": text(first_value(raw, ["receivedAt", "收货时间"]))[:10],
-        "videoFormat": text(first_value(raw, ["videoFormat", "contentFormat", "视频形式"])) or "short_video",
-        "videoProgress": normalize_choice(first_value(raw, ["videoProgress", "视频进度"]), VIDEO_PROGRESS, "not_started"),
-        "scriptDueDate": text(first_value(raw, ["scriptDueDate", "脚本日期"]))[:10],
-        "draftDueDate": text(first_value(raw, ["draftDueDate", "初稿日期"]))[:10],
-        "postDate": text(first_value(raw, ["postDate", "publishDate", "发布时间"]))[:10],
-        "postUrl": normalize_url(first_value(raw, ["postUrl", "videoUrl", "视频链接"])),
+        "avatarUrl": normalize_url(read(["avatarUrl", "avatar", "profileImage", "image", "头像链接"])),
+        "status": normalize_status(read(["status", "状态"])),
+        "followUpDate": text(read(["followUpDate", "nextFollowUp", "跟进日期"]))[:10],
+        "lastContacted": text(read(["lastContacted", "lastContactedAt", "最后联系"]))[:10],
+        "invitationSentAt": text(read(["invitationSentAt", "inviteSentAt", "发送邀约时间"]))[:10],
+        "connectionAt": text(read(["connectionAt", "connectedAt", "建联时间"]))[:10],
+        "partnershipStage": normalize_choice(read(["partnershipStage", "合作阶段"]), PARTNERSHIP_STAGES, "none"),
+        "quoteJpy": parse_count(read(["quoteJpy", "quote", "报价"])),
+        "collabProduct": text(read(["collabProduct", "product", "合作产品"])),
+        "sampleStatus": text(read(["sampleStatus", "样品状态"])) or "none",
+        "sampleCostJpy": parse_count(read(["sampleCostJpy", "sampleCost", "样品成本"])),
+        "recipientName": text(read(["recipientName", "收货姓名"])),
+        "postalCode": text(read(["postalCode", "zip", "邮编"])),
+        "shippingAddress": text(read(["shippingAddress", "address", "详细地址"])),
+        "phoneNumber": text(read(["phoneNumber", "phone", "手机号"])),
+        "orderNumber": text(read(["orderNumber", "orderNo", "订单编号"])),
+        "shippingTracking": text(read(["shippingTracking", "trackingNumber", "物流单号"])),
+        "shippedAt": text(read(["shippedAt", "发货时间"]))[:10],
+        "receivedAt": text(read(["receivedAt", "收货时间"]))[:10],
+        "videoFormat": text(read(["videoFormat", "contentFormat", "视频形式"])) or "short_video",
+        "videoProgress": normalize_choice(read(["videoProgress", "视频进度"]), VIDEO_PROGRESS, "not_started"),
+        "scriptDueDate": text(read(["scriptDueDate", "脚本日期"]))[:10],
+        "draftDueDate": text(read(["draftDueDate", "初稿日期"]))[:10],
+        "postDate": text(read(["postDate", "publishDate", "发布时间"]))[:10],
+        "postUrl": normalize_url(read(["postUrl", "videoUrl", "视频链接"])),
         "savedWorks": saved_works,
         "featuredWorkId": featured_work_id,
-        "sparkAdsStatus": text(first_value(raw, ["sparkAdsStatus", "sparkStatus", "Spark Ads状态"])) or "not_requested",
-        "sparkAuthorizationCode": text(first_value(raw, ["sparkAuthorizationCode", "sparkCode", "Spark授权码"])),
-        "usageRightsDays": parse_count(first_value(raw, ["usageRightsDays", "usageDays", "素材使用天数"])),
-        "couponCode": text(first_value(raw, ["couponCode", "discountCode", "粉丝折扣码"])),
-        "orders": parse_count(first_value(raw, ["orders", "orderCount", "订单数"])),
-        "revenueJpy": parse_count(first_value(raw, ["revenueJpy", "revenue", "收入"])),
-        "tags": normalize_list(first_value(raw, ["tags", "tag", "labels", "标签"]))[:10],
-        "notes": text(first_value(raw, ["notes", "note", "备注"])),
-        "contactHistory": normalize_history(first_value(raw, ["contactHistory", "history", "联系历史"])),
+        "sparkAdsStatus": text(read(["sparkAdsStatus", "sparkStatus", "Spark Ads状态"])) or "not_requested",
+        "sparkAuthorizationCode": text(read(["sparkAuthorizationCode", "sparkCode", "Spark授权码"])),
+        "usageRightsDays": parse_count(read(["usageRightsDays", "usageDays", "素材使用天数"])),
+        "couponCode": text(read(["couponCode", "discountCode", "粉丝折扣码"])),
+        "orders": parse_count(read(["orders", "orderCount", "订单数"])),
+        "revenueJpy": parse_count(read(["revenueJpy", "revenue", "收入"])),
+        "tags": normalize_list(read(["tags", "tag", "labels", "标签"]))[:10],
+        "notes": text(read(["notes", "note", "备注"])),
+        "approvedDm": text(read(["approvedDm"]))[:4000],
+        "contactHistory": normalize_history(read(["contactHistory", "history", "联系历史"])),
         "createdAt": created_at,
         "updatedAt": updated_at,
     }
@@ -522,6 +536,7 @@ def build_workspace_payload() -> dict[str, Any]:
 
 
 def parse_csv_rows(csv_text: str) -> list[dict[str, Any]]:
+    csv_text = csv_text.lstrip("\ufeff")
     try:
         dialect = csv.Sniffer().sniff(csv_text[:2048])
     except csv.Error:
@@ -529,19 +544,30 @@ def parse_csv_rows(csv_text: str) -> list[dict[str, Any]]:
     return [dict(row) for row in csv.DictReader(io.StringIO(csv_text), dialect=dialect)]
 
 
+def update_candidate_from_csv(raw: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+    values = candidate_csv_values(raw)
+    return normalize_candidate({**values, "updatedAt": now_iso()}, existing=existing)
+
+
 def preview_import_candidates(csv_text: str) -> dict[str, Any]:
-    existing = {row["handle"].lower() for row in load_candidates() if row.get("handle")}
+    existing = {row["handle"].lower(): row for row in load_candidates() if row.get("handle")}
     seen: set[str] = set()
     rows = []
     counts = {"add": 0, "update": 0, "duplicate": 0, "skip": 0}
     for index, raw in enumerate(parse_csv_rows(csv_text), start=1):
-        candidate = normalize_candidate(raw)
+        candidate = normalize_candidate(candidate_csv_values(raw))
         key = candidate.get("handle", "").lower()
         action = "skip" if not key else "duplicate" if key in seen else "update" if key in existing else "add"
+        changes = []
+        if key in existing:
+            current = existing[key]
+            candidate = update_candidate_from_csv(raw, current)
+            changes = csv_changed_fields(current, candidate)
         if key:
             seen.add(key)
+            existing[key] = candidate
         counts[action] += 1
-        rows.append({"row": index, "action": action, "candidate": enrich(candidate)})
+        rows.append({"row": index, "action": action, "candidate": enrich(candidate), "changes": changes})
     return {"ok": True, "summary": {**counts, "rows": len(rows)}, "rows": rows[:100]}
 
 
@@ -550,15 +576,13 @@ def import_candidates_from_csv(csv_text: str) -> dict[str, Any]:
     by_handle = {row["handle"].lower(): row for row in existing if row.get("handle")}
     added = updated = skipped = 0
     for raw in parse_csv_rows(csv_text):
-        candidate = normalize_candidate(raw)
+        candidate = normalize_candidate(candidate_csv_values(raw))
         key = candidate.get("handle", "").lower()
         if not key:
             skipped += 1
             continue
         if key in by_handle:
-            current = by_handle[key]
-            merged = {**current, **candidate, "id": current["id"], "createdAt": current["createdAt"], "updatedAt": now_iso()}
-            by_handle[key] = normalize_candidate(merged)
+            by_handle[key] = update_candidate_from_csv(raw, by_handle[key])
             updated += 1
         else:
             by_handle[key] = candidate
@@ -658,6 +682,7 @@ def upsert_candidate(payload: dict[str, Any]) -> dict[str, Any]:
             merged = {**row, **candidate, "id": row["id"], "createdAt": row["createdAt"], "updatedAt": now_iso()}
             if "pinned" not in payload:
                 merged["pinned"] = row.get("pinned", False)
+            merged["approvedDm"] = row.get("approvedDm", "")
             candidate = normalize_candidate(merged)
             output.append(candidate)
             found = True

@@ -12,6 +12,9 @@ The project is a private operator tool for candidate management, CSV import, pub
 
 Instagram and TikTok use separate data files and endpoints.
 
+- CSV imports merge by account. Blank or missing cells preserve stored values; the preview shows which fields will change.
+- In a creator's outreach tab, select DM and use **保存为队列 DM** to save the reviewed text. The queue copies that text when available, or the default DM otherwise. Saved queue drafts are stored with the candidate data, not in CSV exports.
+
 ## Install On Another Computer
 
 Requirements:
@@ -78,6 +81,8 @@ OUTREACH_COPY_MODEL_AUTH_MODE=bearer
 The model gateway is OpenAI-compatible. CPA proxy mode uses the `/chat/completions` endpoint and bearer authentication by default.
 
 Keep `.env` private. The repository intentionally ignores `.env`, runtime data, logs, CSV exports, and candidate JSON files.
+
+For direct VPS or public-IP access, set `OUTREACH_ADMIN_TOKEN` in `.env`. The panel will show a login prompt and all data-changing/API routes will require that token. Keep the token out of screenshots and chat logs.
 
 ## Tests
 

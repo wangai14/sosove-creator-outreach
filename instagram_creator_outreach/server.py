@@ -1,16 +1,24 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import mimetypes
+import os
+import secrets
+import threading
+import time
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from tiktok_creator_outreach import backend as tiktok_backend
+from instagram_creator_outreach import backend as instagram_backend
 from instagram_creator_outreach.backend import (
     STATIC_DIR,
     build_skill_harvest_prompt,
+    batch_update_candidates,
     build_workspace_payload,
     create_skill_harvest_plan,
     delete_all_candidates,
@@ -39,6 +47,78 @@ from instagram_creator_outreach.backend import (
 
 class InstagramOutreachHandler(BaseHTTPRequestHandler):
     server_version = "InstagramCreatorOutreach/0.1"
+    sessions: dict[str, tuple[str, float]] = {}
+    session_lock = threading.Lock()
+    session_lifetime = 8 * 60 * 60
+    max_body_bytes = 5 * 1024 * 1024
+
+    def is_authorized(self) -> bool:
+        expected = os.getenv("OUTREACH_ADMIN_TOKEN", "").strip()
+        if not expected:
+            return True
+        provided = self.headers.get("Authorization", "").strip()
+        if provided.lower().startswith("bearer "):
+            provided = provided[7:].strip()
+        if not provided:
+            provided = self.headers.get("X-Outreach-Token", "").strip()
+        if provided:
+            return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+        session_id = self.session_cookie()
+        with self.session_lock:
+            entry = self.sessions.get(session_id)
+            if not entry or entry[1] <= time.time():
+                self.sessions.pop(session_id, None)
+                return False
+            return hmac.compare_digest(entry[0].encode("utf-8"), expected.encode("utf-8"))
+
+    def session_cookie(self) -> str:
+        try:
+            cookies = SimpleCookie(self.headers.get("Cookie", ""))
+        except CookieError:
+            return ""
+        cookie = cookies.get("outreach_session")
+        return cookie.value if cookie else ""
+
+    def require_same_origin(self) -> bool:
+        origin = self.headers.get("Origin", "")
+        if not origin:
+            return True
+        parsed = urlparse(origin)
+        allowed = os.getenv("OUTREACH_ALLOWED_ORIGIN", "").strip()
+        same_origin = parsed.scheme in {"http", "https"} and parsed.netloc == self.headers.get("Host", "")
+        if same_origin or (allowed and allowed != "*" and origin == allowed):
+            return True
+        self.send_error_json(HTTPStatus.FORBIDDEN, "origin not allowed")
+        return False
+
+    def handle_login(self, payload: object) -> None:
+        expected = os.getenv("OUTREACH_ADMIN_TOKEN", "").strip()
+        supplied = str(payload.get("token", "")) if isinstance(payload, dict) else ""
+        if expected and not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+            self.send_error_json(HTTPStatus.UNAUTHORIZED, "invalid panel token")
+            return
+        session_id = secrets.token_urlsafe(32)
+        with self.session_lock:
+            now = time.time()
+            for key in list(self.sessions):
+                if self.sessions[key][1] <= now:
+                    del self.sessions[key]
+            if len(self.sessions) >= 256:
+                self.sessions.pop(next(iter(self.sessions)))
+            self.sessions[session_id] = (expected, now + self.session_lifetime)
+        secure = "; Secure" if getattr(self.server, "is_https", False) else ""
+        self.send_json(
+            {"ok": True},
+            extra_headers={"Set-Cookie": f"outreach_session={session_id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={self.session_lifetime}{secure}"},
+        )
+
+    def require_api_auth(self, path: str) -> bool:
+        if not path.startswith(("/api/", "/tiktok/api/")) or path in {"/api/health", "/tiktok/api/health", "/api/auth/state"}:
+            return True
+        if self.is_authorized():
+            return True
+        self.send_error_json(HTTPStatus.UNAUTHORIZED, "panel authentication required")
+        return False
 
     def do_OPTIONS(self) -> None:
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -48,6 +128,11 @@ class InstagramOutreachHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        if not self.require_api_auth(path):
+            return
+        if path == "/api/auth/state":
+            self.send_json({"ok": True, "protected": bool(os.getenv("OUTREACH_ADMIN_TOKEN", "").strip()), "authorized": self.is_authorized()})
+            return
         if path in {"/tiktok", "/tiktok/", "/tiktok/index.html"}:
             self.serve_static_from(tiktok_backend.STATIC_DIR, "index.html")
             return
@@ -90,7 +175,34 @@ class InstagramOutreachHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        if not self.require_same_origin():
+            return
+        if parsed.path == "/api/auth/login":
+            payload = self.read_json_body()
+            if payload is not None:
+                self.handle_login(payload)
+            return
+        if not self.require_api_auth(parsed.path):
+            return
         payload = self.read_json_body()
+        if payload is None:
+            return
+        if parsed.path == "/api/auth/logout":
+            with self.session_lock:
+                self.sessions.pop(self.session_cookie(), None)
+            self.send_json({"ok": True}, extra_headers={"Set-Cookie": "outreach_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"})
+            return
+        if parsed.path in {"/api/candidates/approved-dm", "/tiktok/api/candidates/approved-dm"}:
+            if not isinstance(payload, dict):
+                self.send_error_json(HTTPStatus.BAD_REQUEST, "invalid payload")
+                return
+            platform = tiktok_backend if parsed.path.startswith("/tiktok/") else instagram_backend
+            rows = platform.load_candidates() if platform is tiktok_backend else platform.load_candidates(use_samples=False)
+            result = instagram_backend.store_approved_dm(
+                rows, str(payload.get("id", "")), payload.get("text"), platform.save_candidates,
+            )
+            self.send_json(result, HTTPStatus.OK if result["ok"] else HTTPStatus.BAD_REQUEST)
+            return
         if self.handle_tiktok_post(parsed.path, payload):
             return
         if parsed.path == "/api/import":
@@ -263,6 +375,19 @@ class InstagramOutreachHandler(BaseHTTPRequestHandler):
                 )
             )
             return
+        if parsed.path == "/api/candidates/batch":
+            if not isinstance(payload, dict):
+                self.send_error_json(HTTPStatus.BAD_REQUEST, "invalid payload")
+                return
+            self.send_json(
+                batch_update_candidates(
+                    payload.get("ids", []),
+                    str(payload.get("action", "")),
+                    payload.get("value", ""),
+                    str(payload.get("confirm", "")),
+                )
+            )
+            return
         if parsed.path == "/api/candidates/delete":
             if not isinstance(payload, dict):
                 self.send_error_json(HTTPStatus.BAD_REQUEST, "invalid payload")
@@ -417,11 +542,13 @@ class InstagramOutreachHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
-    def send_json(self, payload: object, status: HTTPStatus = HTTPStatus.OK) -> None:
+    def send_json(self, payload: object, status: HTTPStatus = HTTPStatus.OK, extra_headers: dict[str, str] | None = None) -> None:
         content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_common_headers(content_type="application/json; charset=utf-8", cache=False)
         self.send_header("Content-Length", str(len(content)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(content)
 
@@ -450,21 +577,35 @@ class InstagramOutreachHandler(BaseHTTPRequestHandler):
         cache: bool = False,
     ) -> None:
         self.send_header("Content-Type", content_type)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        allowed_origin = os.getenv("OUTREACH_ALLOWED_ORIGIN", "").strip()
+        if allowed_origin and allowed_origin != "*" and self.headers.get("Origin") == allowed_origin:
+            self.send_header("Access-Control-Allow-Origin", allowed_origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Outreach-Token")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
         if not cache:
             self.send_header("Cache-Control", "no-store")
 
     def read_json_body(self) -> object:
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.send_error_json(HTTPStatus.BAD_REQUEST, "invalid content length")
+            return None
+        if length < 0 or length > self.max_body_bytes:
+            self.send_error_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request body too large")
+            return None
         if length <= 0:
             return {}
         body = self.rfile.read(length)
         try:
             return json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            return {}
+            self.send_error_json(HTTPStatus.BAD_REQUEST, "invalid JSON")
+            return None
 
     def log_message(self, format: str, *args: object) -> None:
         print(f"[instagram-creator-outreach] {self.address_string()} - {format % args}")

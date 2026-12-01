@@ -141,7 +141,7 @@ function toggleHashtag(tag) { const clean = cleanHashtag(tag); const tags = pars
 function openHashtagPages(tags) { const cleanTags = tags.map(cleanHashtag).filter(Boolean).slice(0, 4); if (!cleanTags.length) return showToast("没有可打开的 Hashtag"); cleanTags.forEach((tag, index) => setTimeout(() => window.open(`https://www.tiktok.com/tag/${encodeURIComponent(tag)}`, "_blank", "noopener"), index * 180)); }
 
 async function apiJson(path, options = {}) {
-  const response = await fetch(`/tiktok/api${path}`, { cache: "no-store", headers: { "Content-Type": "application/json", ...(options.headers || {}) }, ...options });
+  const response = await PanelAccess.request(`/tiktok/api${path}`, options);
   let payload = {}; try { payload = await response.json(); } catch { payload = {}; }
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
   return payload;
@@ -199,7 +199,11 @@ function renderImportPreview() {
   if (!state.importPreview) return;
   const s = state.importPreview.summary;
   dom.importPreviewSummary.innerHTML = [["新增", s.add], ["更新", s.update], ["重复", s.duplicate], ["跳过", s.skip]].map(([label, value]) => `<span class="mini-pill">${label} · ${value || 0}</span>`).join("");
-  dom.importPreviewList.innerHTML = state.importPreview.rows.map((item) => `<article class="preview-row"><strong>#${item.row} @${escapeHtml(item.candidate.handle || "-")}</strong><span>${escapeHtml(item.action)} · ${escapeHtml(item.candidate.niche)}</span></article>`).join("");
+  dom.importPreviewList.innerHTML = state.importPreview.rows.map((item) => {
+    const changes = OutreachTools.describeCsvChange(item);
+    const action = { add: "新增", update: "更新", duplicate: "重复", skip: "跳过" }[item.action] || item.action;
+    return `<article class="preview-row"><strong>#${item.row} @${escapeHtml(item.candidate.handle || "-")}</strong><span>${escapeHtml(action)} · ${escapeHtml(item.candidate.niche)}</span>${changes ? `<small>${escapeHtml(changes)}</small>` : ""}</article>`;
+  }).join("");
 }
 
 function renderStatusOptions() {
@@ -275,7 +279,7 @@ function renderPartnership(row) {
   dom.partnershipSummary.innerHTML = [["阶段", state.payload.partnershipStages[row.partnershipStage]], ["Spark", row.sparkAdsStatus], ["视频", state.payload.videoProgressLabels[row.videoProgress]], ["成本", formatCurrency(cost)], ["收入", formatCurrency(row.revenueJpy)], ["ROI", roi === null ? "-" : `${roi.toFixed(1)}%`]].map(([label, value]) => `<span class="mini-pill">${escapeHtml(label)} · ${escapeHtml(value || "-")}</span>`).join("");
 }
 
-function renderDraft(row) { const useModel = state.modelDraft?.candidateId === row.id && state.modelDraft?.mode === state.activeDraft; const text = useModel ? state.modelDraft.text : row.drafts?.[state.activeDraft] || ""; dom.draftText.textContent = text; dom.emailSubjectRow.hidden = state.activeDraft !== "email"; dom.emailSubject.textContent = useModel ? state.modelDraft.subject || row.drafts.emailSubject : row.drafts?.emailSubject || "-"; document.querySelectorAll("[data-draft]").forEach((button) => button.classList.toggle("is-active", button.dataset.draft === state.activeDraft)); }
+function renderDraft(row) { const useModel = state.modelDraft?.candidateId === row.id && state.modelDraft?.mode === state.activeDraft; const text = useModel ? state.modelDraft.text : row.drafts?.[state.activeDraft] || ""; dom.draftText.textContent = text; dom.emailSubjectRow.hidden = state.activeDraft !== "email"; dom.emailSubject.textContent = useModel ? state.modelDraft.subject || row.drafts.emailSubject : row.drafts?.emailSubject || "-"; document.querySelectorAll("[data-draft]").forEach((button) => button.classList.toggle("is-active", button.dataset.draft === state.activeDraft)); approvedDmControls.render(row); }
 
 function renderActionBrief(row) {
   const completeness = profileCompleteness(row); const action = nextActionFor(row); const missing = completeness.missing;
@@ -327,7 +331,7 @@ dom.batchFollowupBtn.addEventListener("click", async () => { if (!dom.batchFollo
 dom.batchTagsBtn.addEventListener("click", async () => { const tags = dom.batchTags.value.trim(); if (!tags) return showToast("请输入要追加的标签"); try { await runBatchAction("tags", tags); dom.batchTags.value = ""; } catch (error) { showToast(error.message); } });
 dom.batchDeleteBtn.addEventListener("click", async () => { const count = state.selectedIds.size; if (!count || !confirm(`确认删除选中的 ${count} 个达人？系统会先自动备份。`)) return; try { await runBatchAction("delete", "", "DELETE_SELECTED"); } catch (error) { showToast(error.message); } });
 
-dom.queueStartBtn.addEventListener("click", startQueue); dom.queueStopBtn.addEventListener("click", stopQueue); dom.queueOpenBtn.addEventListener("click", () => { const row = currentQueueRow(); if (row) window.open(row.tiktokUrl, "_blank", "noopener"); }); dom.queueCopyBtn.addEventListener("click", () => { const row = currentQueueRow(); if (row) copyText(row.drafts.dm, `@${row.handle} 的 DM 已复制`); }); dom.queueSkipBtn.addEventListener("click", () => advanceQueue(false)); dom.queueSentBtn.addEventListener("click", async () => { const row = currentQueueRow(); if (!row) return; await apiJson("/candidates/contact", { method: "POST", body: JSON.stringify({ id: row.id, followUpDate: localDate(3) }) }); await loadWorkspace({ silent: true }); advanceQueue(true); }); dom.queueTargetInput.addEventListener("input", renderQueue);
+dom.queueStartBtn.addEventListener("click", startQueue); dom.queueStopBtn.addEventListener("click", stopQueue); dom.queueOpenBtn.addEventListener("click", () => { const row = currentQueueRow(); if (row) window.open(row.tiktokUrl, "_blank", "noopener"); }); dom.queueCopyBtn.addEventListener("click", () => { const row = currentQueueRow(); if (row) copyText(OutreachTools.queueDm(row), `@${row.handle} 的${row.approvedDm ? "已审核" : "默认"} DM 已复制`); }); dom.queueSkipBtn.addEventListener("click", () => advanceQueue(false)); dom.queueSentBtn.addEventListener("click", async () => { const row = currentQueueRow(); if (!row) return; await apiJson("/candidates/contact", { method: "POST", body: JSON.stringify({ id: row.id, followUpDate: localDate(3) }) }); await loadWorkspace({ silent: true }); advanceQueue(true); }); dom.queueTargetInput.addEventListener("input", renderQueue);
 
 dom.searchForm.addEventListener("submit", (e) => { e.preventDefault(); const query = `site:tiktok.com/@ "${dom.keywordInput.value.trim()}" "${dom.signalSelect.value}"`; window.open(`https://www.google.com/search?q=${encodeURIComponent(query)}`, "_blank", "noopener"); });
 dom.publicSearchKeyword.addEventListener("input", renderPublicSearchLink);
@@ -362,7 +366,7 @@ dom.copyDraftBtn.addEventListener("click", () => { const row = selectedCandidate
 dom.copyModelSaveBtn.addEventListener("click", () => { localStorage.setItem(MODEL_KEY, JSON.stringify({ provider: dom.copyModelProvider.value, baseUrl: dom.copyModelBaseUrl.value.trim(), model: dom.copyModelName.value.trim() })); dom.copyModelStatus.textContent = "TikTok 模型配置已保存"; showToast("模型配置已保存"); });
 dom.copyModelClearBtn.addEventListener("click", () => { localStorage.removeItem(MODEL_KEY); dom.copyModelProvider.value = "local"; dom.copyModelBaseUrl.value = ""; dom.copyModelName.value = ""; dom.copyModelApiKey.value = ""; dom.copyModelStatus.textContent = "默认使用 TikTok 本地模板"; showToast("模型配置已清空"); });
 dom.copyModelTestBtn.addEventListener("click", async () => { try { const result = await apiJson("/copy/test", { method: "POST", body: JSON.stringify(modelPayload()) }); if (!result.ok) throw new Error(result.error || "测试失败"); dom.copyModelStatus.textContent = `接口正常 · ${result.model || result.provider}`; showToast("模型接口测试通过"); } catch (error) { dom.copyModelStatus.textContent = `测试失败：${error.message}`; } });
-dom.copyModelBtn.addEventListener("click", async () => { const row = selectedCandidate(); if (!row) return; dom.copyModelBtn.disabled = true; try { const result = await apiJson("/copy/generate", { method: "POST", body: JSON.stringify({ ...modelPayload(), candidate: { ...row, videoFormat: dom.videoFormatSelect.value }, options: { tone: dom.copyToneSelect.value, angle: dom.copyAngleSelect.value, videoFormat: dom.videoFormatSelect.value } }) }); state.modelDraft = { candidateId: row.id, mode: state.activeDraft, text: result.text, subject: result.subject }; renderDraft(row); dom.copyModelStatus.textContent = result.configured ? `模型生成 · ${result.model || "API"}` : result.warnings?.[0] || "已使用本地模板"; showToast("TikTok 建联文案已生成"); } catch (error) { showToast(`生成失败：${error.message}`); } finally { dom.copyModelBtn.disabled = false; } });
+dom.copyModelBtn.addEventListener("click", async () => { const row = selectedCandidate(); if (!row) return; const mode = state.activeDraft; dom.copyModelBtn.disabled = true; try { const result = await apiJson("/copy/generate", { method: "POST", body: JSON.stringify({ ...modelPayload(), candidate: { ...row, videoFormat: dom.videoFormatSelect.value }, options: { tone: dom.copyToneSelect.value, angle: dom.copyAngleSelect.value, videoFormat: dom.videoFormatSelect.value } }) }); if (state.selectedId !== row.id || state.activeDraft !== mode) return; state.modelDraft = { candidateId: row.id, mode, text: result.text, subject: result.subject }; renderDraft(selectedCandidate()); dom.copyModelStatus.textContent = result.configured ? `模型生成 · ${result.model || "API"}` : result.warnings?.[0] || "已使用本地模板"; showToast("TikTok 建联文案已生成"); } catch (error) { showToast(`生成失败：${error.message}`); } finally { dom.copyModelBtn.disabled = false; } });
 
 dom.partnershipSaveBtn.addEventListener("click", async () => { const row = selectedCandidate(); if (!row) return; const payload = { ...row, invitationSentAt: dom.partnershipInvitation.value, connectionAt: dom.partnershipConnection.value, creatorType: dom.partnershipCreatorType.value.trim(), partnershipStage: dom.partnershipStage.value, quoteJpy: dom.partnershipQuote.value, collabProduct: dom.partnershipProduct.value.trim(), videoFormat: dom.partnershipFormat.value, usageRightsDays: dom.partnershipUsageDays.value, sparkAdsStatus: dom.partnershipSparkStatus.value, sparkAuthorizationCode: dom.partnershipSparkCode.value.trim(), sampleStatus: dom.partnershipSampleStatus.value, sampleCostJpy: dom.partnershipSampleCost.value, recipientName: dom.partnershipRecipient.value.trim(), postalCode: dom.partnershipPostal.value.trim(), shippingAddress: dom.partnershipAddress.value.trim(), phoneNumber: dom.partnershipPhone.value.trim(), orderNumber: dom.partnershipOrder.value.trim(), shippingTracking: dom.partnershipTracking.value.trim(), shippedAt: dom.partnershipShipped.value, receivedAt: dom.partnershipReceived.value, videoProgress: dom.partnershipProgress.value, scriptDueDate: dom.partnershipScriptDue.value, draftDueDate: dom.partnershipDraftDue.value, postDate: dom.partnershipPostDate.value, postUrl: dom.partnershipPostUrl.value.trim(), couponCode: dom.partnershipCoupon.value.trim(), orders: dom.partnershipOrders.value, revenueJpy: dom.partnershipRevenue.value }; try { await saveCandidate(payload, "TikTok 合作追踪已保存"); } catch (error) { showToast(`保存失败：${error.message}`); } });
 
@@ -373,5 +377,14 @@ dom.csvInput.addEventListener("change", async (e) => { const file = e.target.fil
 dom.cancelImportBtn.addEventListener("click", () => { state.pendingCsv = ""; state.importPreview = null; renderImportPreview(); });
 dom.confirmImportBtn.addEventListener("click", async () => { if (!state.pendingCsv) return; const result = await apiJson("/import", { method: "POST", body: JSON.stringify({ csvText: state.pendingCsv }) }); state.pendingCsv = ""; state.importPreview = null; await loadWorkspace({ silent: true }); showToast(`CSV 已导入：新增 ${result.added}，更新 ${result.updated}`); });
 
+const approvedDmControls = OutreachTools.bindApprovedDm({
+  api: apiJson,
+  reload: loadWorkspace,
+  toast: showToast,
+  getCandidate: selectedCandidate,
+  getDraft: () => dom.draftText.textContent,
+  canApprove: () => state.activeDraft === "dm",
+});
+window.addEventListener("panel:authenticated", () => loadWorkspace({ silent: true }));
 window.addEventListener("scroll", () => dom.scrollTopBtn.classList.toggle("is-visible", window.scrollY > 520), { passive: true }); dom.scrollTopBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
 initDiscoveryTools(); loadModelConfig(); renderPublicSearchLink(); fillHashtagInput(); loadWorkspace({ silent: true });

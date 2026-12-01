@@ -7,6 +7,8 @@
     <title>Instagram Creator Outreach Desk</title>
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="/static/styles.css">
+    <script defer src="/static/panel-access.js"></script>
+    <script defer src="/static/workspace-tools.js"></script>
     <script defer src="/static/app.js"></script>
   </head>
   <body>
@@ -27,6 +29,7 @@
             <input id="csv-input" type="file" accept=".csv,.tsv,.txt" hidden>
           </label>
           <a class="icon-button icon-button--primary" href="/api/candidates.csv" download>导出 CSV</a>
+          <button id="panel-logout-btn" class="icon-button" type="button" hidden>退出</button>
         </div>
       </header>
 
@@ -196,7 +199,7 @@ tokyo fashion</textarea>
             <small id="public-search-status">未配置 API key 时会生成可手动打开的搜索链接。</small>
           </div>
 
-          <div class="skill-run-box">
+          <div class="skill-run-box discovery-secondary" data-collapse-default="true">
             <div class="section-head">
               <h3>Prompt 抓取任务</h3>
               <button id="skill-refresh-runs-btn" type="button">刷新进度</button>
@@ -336,7 +339,7 @@ tokyo fashion</textarea>
             <div id="skill-run-list" class="skill-run-list"></div>
           </div>
 
-          <div class="website-box">
+          <div class="website-box discovery-secondary" data-collapse-default="true">
             <div class="section-head">
               <h3>达人网站识别器</h3>
             </div>
@@ -352,7 +355,7 @@ tokyo fashion</textarea>
             <small id="website-status">会读取公开网页；Instagram 链接只解析账号，不自动登录抓取。</small>
           </div>
 
-          <div class="collector-box">
+          <div class="collector-box discovery-secondary" data-collapse-default="true">
             <div class="section-head">
               <h3>合规采集器</h3>
             </div>
@@ -367,7 +370,7 @@ tokyo fashion</textarea>
             <button id="collector-preview-btn" class="full-button full-button--accent" type="button">提取候选</button>
           </div>
 
-          <div class="link-section">
+          <div class="link-section discovery-secondary" data-collapse-default="true">
             <div class="section-head">
               <h3>Hashtag</h3>
               <button id="open-tags-btn" type="button">打开前 4 个</button>
@@ -387,14 +390,14 @@ tokyo fashion</textarea>
             <div id="hashtag-list" class="tag-cloud"></div>
           </div>
 
-          <div class="link-section">
+          <div class="link-section discovery-secondary" data-collapse-default="true">
             <div class="section-head">
               <h3>Google 线索</h3>
             </div>
             <div id="query-list" class="query-list"></div>
           </div>
 
-          <div class="link-section">
+          <div class="link-section discovery-secondary" data-collapse-default="true">
             <div class="section-head">
               <h3>合规渠道</h3>
             </div>
@@ -451,6 +454,23 @@ tokyo fashion</textarea>
             </label>
           </div>
 
+          <div id="batch-toolbar" class="batch-toolbar" hidden>
+            <label class="batch-select-all"><input id="batch-select-all" type="checkbox"><span>选择当前筛选</span></label>
+            <strong id="batch-count">已选择 0</strong>
+            <div class="batch-actions">
+              <select id="batch-status">
+                <option value="">批量状态</option>
+              </select>
+              <button id="batch-status-btn" type="button">应用</button>
+              <input id="batch-followup" type="date" title="批量跟进日期">
+              <button id="batch-followup-btn" type="button">设置跟进</button>
+              <input id="batch-tags" type="text" placeholder="追加标签">
+              <button id="batch-tags-btn" type="button">添加标签</button>
+              <button id="batch-clear-btn" type="button">清除选择</button>
+              <button id="batch-delete-btn" class="danger-inline" type="button">删除选中</button>
+            </div>
+          </div>
+
           <div id="candidate-list" class="candidate-list" aria-live="polite"></div>
         </section>
 
@@ -488,6 +508,13 @@ tokyo fashion</textarea>
 
             <div class="score-breakdown" id="score-breakdown"></div>
 
+            <div class="detail-tabs" role="tablist" aria-label="达人详情">
+              <button class="is-active" type="button" data-detail-tab="profile" role="tab" aria-selected="true">资料</button>
+              <button type="button" data-detail-tab="outreach" role="tab" aria-selected="false">建联</button>
+              <button type="button" data-detail-tab="partnership" role="tab" aria-selected="false">合作</button>
+            </div>
+
+            <div class="detail-tab-panel" data-detail-panel="profile">
             <div class="enrichment-box">
               <div class="section-head">
                 <h3>资料补全助手</h3>
@@ -515,6 +542,10 @@ tokyo fashion</textarea>
               <button id="save-followup-btn" type="button">保存</button>
             </div>
 
+            <div class="checklist" id="manual-checklist"></div>
+            </div>
+
+            <div class="detail-tab-panel" data-detail-panel="outreach" hidden>
             <div class="contact-log-box">
               <div class="section-head">
                 <h3>联系历史</h3>
@@ -541,8 +572,6 @@ tokyo fashion</textarea>
                 <button id="reply-clear-btn" type="button">清空</button>
               </div>
             </div>
-
-            <div class="checklist" id="manual-checklist"></div>
 
             <div class="draft-tabs" role="tablist" aria-label="文案类型">
               <button class="is-active" type="button" data-draft="dm">DM</button>
@@ -666,8 +695,15 @@ tokyo fashion</textarea>
               </div>
               <pre id="draft-text"></pre>
               <button id="copy-draft-btn" class="full-button full-button--dark" type="button">复制文案</button>
+              <div class="approved-dm-controls">
+                <small id="approved-dm-status" role="status"></small>
+                <button id="approve-dm-btn" type="button" disabled>保存为队列 DM</button>
+                <button id="clear-approved-dm-btn" type="button" hidden>恢复默认 DM</button>
+              </div>
+            </div>
             </div>
 
+            <div class="detail-tab-panel" data-detail-panel="partnership" hidden>
             <div class="partnership-box">
               <div class="section-head">
                 <h3>合作结果追踪</h3>
@@ -808,6 +844,7 @@ tokyo fashion</textarea>
               </div>
               <div id="partnership-summary" class="partnership-summary"></div>
             </div>
+            </div>
           </div>
         </aside>
       </section>
@@ -943,5 +980,18 @@ tokyo fashion</textarea>
 
     <button id="scroll-top-btn" class="scroll-top-btn" type="button" aria-label="返回顶部" title="返回顶部">↑</button>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <section id="auth-gate" class="auth-gate" role="dialog" aria-modal="true" hidden aria-labelledby="auth-title">
+      <form id="auth-form" class="auth-card">
+        <p class="eyebrow">Panel Access</p>
+        <h2 id="auth-title">输入面板访问 Token</h2>
+        <p>当前部署启用了访问保护，请输入服务器管理员提供的 Token。</p>
+        <label>
+          <span>访问 Token</span>
+          <input id="auth-token" type="password" autocomplete="current-password" required>
+        </label>
+        <small id="auth-error" class="auth-error" role="alert"></small>
+        <button class="full-button full-button--accent" type="submit">进入面板</button>
+      </form>
+    </section>
   </body>
 </html>

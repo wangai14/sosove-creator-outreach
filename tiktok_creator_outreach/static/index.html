@@ -8,6 +8,8 @@
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="/static/styles.css">
     <link rel="stylesheet" href="/tiktok/static/styles.css?v=20260826-4">
+    <script defer src="/static/panel-access.js"></script>
+    <script defer src="/static/workspace-tools.js"></script>
     <script defer src="/tiktok/static/app.js?v=20260826-4"></script>
   </head>
   <body>
@@ -24,6 +26,7 @@
           <button id="refresh-btn" class="icon-button" type="button">刷新</button>
           <label class="icon-button">导入 CSV<input id="csv-input" type="file" accept=".csv,.tsv,.txt" hidden></label>
           <a class="icon-button icon-button--primary" href="/tiktok/api/candidates.csv" download>导出 CSV</a>
+          <button id="panel-logout-btn" class="icon-button" type="button" hidden>退出</button>
         </div>
       </header>
 
@@ -136,7 +139,15 @@
               <div class="model-gateway"><div class="section-head"><h3>模型接口</h3><small id="copy-model-status">默认使用 TikTok 本地模板</small></div><div class="model-grid"><label><span>生成方式</span><select id="copy-model-provider"><option value="local">本地模板</option><option value="api">模型 API</option><option value="cpa">CPA 中转</option></select></label><label><span>Base URL</span><input id="copy-model-base-url" type="url" placeholder="https://api.example.com/v1"></label><label><span>Model</span><input id="copy-model-name" placeholder="model-name"></label></div><label><span>API Key</span><input id="copy-model-api-key" type="password" placeholder="sk-..."></label><div class="model-actions"><button id="copy-model-save-btn" type="button">保存配置</button><button id="copy-model-test-btn" type="button">测试接口</button><button id="copy-model-clear-btn" type="button">清空</button></div></div>
               <div class="optimizer-actions"><button id="copy-local-btn" type="button">本地生成</button><button id="copy-model-btn" class="primary-inline" type="button">模型生成</button></div>
             </div>
-            <div class="draft-box" data-detail-panel="outreach" hidden><div id="email-subject-row" class="subject-row" hidden><span>Subject</span><strong id="email-subject">-</strong></div><pre id="draft-text"></pre></div>
+            <div class="draft-box" data-detail-panel="outreach" hidden>
+              <div id="email-subject-row" class="subject-row" hidden><span>Subject</span><strong id="email-subject">-</strong></div>
+              <pre id="draft-text"></pre>
+              <div class="approved-dm-controls">
+                <small id="approved-dm-status" role="status"></small>
+                <button id="approve-dm-btn" type="button" disabled>保存为队列 DM</button>
+                <button id="clear-approved-dm-btn" type="button" hidden>恢复默认 DM</button>
+              </div>
+            </div>
             <div class="partnership-box" data-detail-panel="partnership" hidden>
               <div class="section-head"><h3>合作结果追踪</h3><button id="partnership-save-btn" type="button">保存</button></div>
               <div class="partnership-grid">
@@ -155,5 +166,15 @@
       <footer class="app-footer"><span id="source-caption">TikTok 数据独立存储</span><span>与 Instagram 候选池、筛选和模型配置互不干扰</span></footer>
     </main>
     <button id="scroll-top-btn" class="scroll-top-btn" type="button" title="返回顶部">↑</button><div id="toast" class="toast" role="status"></div>
+    <section id="auth-gate" class="auth-gate" role="dialog" aria-modal="true" hidden aria-labelledby="auth-title">
+      <form id="auth-form" class="auth-card">
+        <p class="eyebrow">Panel Access</p>
+        <h2 id="auth-title">输入面板访问 Token</h2>
+        <p>请输入管理员提供的 Token。</p>
+        <label><span>访问 Token</span><input id="auth-token" type="password" autocomplete="current-password" required></label>
+        <small id="auth-error" class="auth-error" role="alert"></small>
+        <button class="full-button full-button--accent" type="submit">进入面板</button>
+      </form>
+    </section>
   </body>
 </html>
